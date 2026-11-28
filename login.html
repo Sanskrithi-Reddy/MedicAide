@@ -79,17 +79,7 @@
         required>
     </label>
 
-    <!-- Doctor details: Signup only -->
-    <label class="field doctor-only">
-      Specialty
-      <select id="specialty">
-        <option>Cardiology</option>
-        <option>Dermatology</option>
-        <option>General medicine</option>
-        <option>Pediatrics</option>
-      </select>
-    </label>
-
+    <!-- Doctor detail: Signup only -->
     <label class="field doctor-only">
       Medical licence number
       <input
@@ -98,20 +88,36 @@
         placeholder="Enter licence number">
     </label>
 
-    <label class="field doctor-only">
-      Clinic location
-      <input
-        type="text"
-        id="clinic"
-        placeholder="Enter clinic location">
-    </label>
-
     <!-- Submit -->
     <button class="btn" type="submit">
       Continue
     </button>
 
   </form>
+
+  <!-- Show the licence field only for: Sign up + Doctor -->
+  <script>
+    var licenceField = document.getElementById("licence").parentElement;
+
+    function updateLicenceField() {
+      var isSignup = document.getElementById("m-signup").checked;
+      var isDoctor = document.getElementById("r-doctor").checked;
+
+      if (isSignup && isDoctor) {
+        licenceField.style.display = "block";
+      } else {
+        licenceField.style.display = "none";
+      }
+    }
+
+    var radios = document.querySelectorAll('input[type="radio"]');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener("change", updateLicenceField);
+    }
+
+    updateLicenceField();
+    window.addEventListener("pageshow", updateLicenceField);
+  </script>
 
   <!-- Firebase-connected JavaScript -->
   <script type="module" src="app.js"></script>

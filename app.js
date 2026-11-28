@@ -277,20 +277,14 @@ function login() {
 
         if (isDoctor) {
 
-          const specialty = $("#specialty").value;
           const licence = $("#licence").value.trim();
-          const clinic = $("#clinic").value.trim();
 
-          if (!licence || !clinic) {
-            throw new Error(
-              "Please enter your medical licence number and clinic location."
-            );
+          if (!licence) {
+            throw new Error("Please enter your medical licence number.");
           }
 
           extraDetails = {
-            specialty,
             licence,
-            clinic,
             verified: false
           };
         }
