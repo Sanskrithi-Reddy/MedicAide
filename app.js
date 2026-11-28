@@ -49,7 +49,7 @@ function saveData() {
   } catch (error) {
     console.log("Could not save data");
   }
-<<<<<<< HEAD
+
 }
 
 // The user who is logged in (patient by default)
