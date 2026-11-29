@@ -1,0 +1,119 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // USER PROFILES
+    match /users/{userId} {
+
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.role in ['patient', 'doctor']
+        && request.resource.data.name is string
+        && request.resource.data.email == request.auth.token.email
+        && (
+          request.resource.data.role == 'patient'
+          || request.resource.data.verified == false
+        );
+
+      allow get: if request.auth != null
+        && request.auth.uid == userId;
+
+      allow list: if false;
+
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['name']);
+
+      allow delete: if false;
+    }
+
+    // APPOINTMENTS
+    match /appointments/{appointmentId} {
+
+      // Patient creates their own appointment
+      // only for a verified doctor
+      allow create: if request.auth != null
+        && request.resource.data.patientUid == request.auth.uid
+        && request.resource.data.patientName is string
+        && request.resource.data.doctorId is int
+        && request.resource.data.doctorUid is string
+        && request.resource.data.doctorName is string
+        && request.resource.data.date is string
+        && request.resource.data.time is string
+        && request.resource.data.status == 'booked'
+        && exists(
+          /databases/$(database)/documents/users/$(request.resource.data.doctorUid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.resource.data.doctorUid)
+        ).data.role == 'doctor'
+        && get(
+          /databases/$(database)/documents/users/$(request.resource.data.doctorUid)
+        ).data.verified == true
+        && get(
+          /databases/$(database)/documents/users/$(request.resource.data.doctorUid)
+        ).data.doctorId == request.resource.data.doctorId;
+      // Patient or assigned verified doctor can read
+      allow read: if request.auth != null
+        && (
+          resource.data.patientUid == request.auth.uid
+          ||
+          (
+            resource.data.doctorUid == request.auth.uid
+            && get(
+              /databases/$(database)/documents/users/$(request.auth.uid)
+            ).data.role == 'doctor'
+            && get(
+              /databases/$(database)/documents/users/$(request.auth.uid)
+            ).data.verified == true
+            && get(
+              /databases/$(database)/documents/users/$(request.auth.uid)
+            ).data.doctorId == resource.data.doctorId
+          )
+        );
+
+      // Patient can reschedule their own appointment
+      allow update: if request.auth != null
+        && resource.data.patientUid == request.auth.uid
+        && request.resource.data.patientUid == request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['date', 'time']);
+
+      // Patient can cancel their own appointment
+      allow delete: if request.auth != null
+        && resource.data.patientUid == request.auth.uid;
+    }
+
+    // DOCTOR PROFILES (NEW)
+    // Patients search these. A doctor can only write their own profile, and the
+    // verified and doctorId values must match the ones in their users document,
+    // which only the administrator can change.
+    match /doctors/{doctorUid} {
+
+      allow read: if request.auth != null;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == doctorUid
+        && request.resource.data.uid == doctorUid
+        && get(
+          /databases/$(database)/documents/users/$(doctorUid)
+        ).data.role == 'doctor'
+        && request.resource.data.verified == get(
+          /databases/$(database)/documents/users/$(doctorUid)
+        ).data.verified
+        && request.resource.data.get('doctorId', null) == get(
+          /databases/$(database)/documents/users/$(doctorUid)
+        ).data.get('doctorId', null)
+        && request.resource.data.spec is string
+        && request.resource.data.loc is string
+        && request.resource.data.days is list
+        && request.resource.data.slots is list;
+
+      allow delete: if false;
+    }
+  }
+}
