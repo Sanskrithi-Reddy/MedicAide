@@ -583,3 +583,33 @@ th {
     }
 
 }
+
+/* ---------- doctor profile: day and time chips ---------- */
+
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 16px;
+}
+
+.chips .slot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background-color: transparent;
+    cursor: pointer;
+}
+
+/* the checkbox inside each chip */
+.chips input {
+    width: auto;
+    margin: 0;
+    padding: 0;
+}
+
+/* highlight the chips that are ticked */
+.chips .slot:has(input:checked) {
+    background-color: #0E7C86;
+    color: white;
+}

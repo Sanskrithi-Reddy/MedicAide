@@ -48,7 +48,7 @@ const DOC = {
 const CLOUD_NAME = "p0cmqa1j";
 const UPLOAD_PRESET = "medicaide_reports";
 
-// Built-in doctors
+// Built-in doctor (the only one who had registered before doctors could add their own details)
 const seed = () => ({
   doctors: [
     {
@@ -58,22 +58,6 @@ const seed = () => ({
       spec: "Cardiology",
       loc: "Adyar, Chennai",
       slots: ["10:30", "11:00", "11:30", "14:00"]
-    },
-    {
-      id: 2,
-      uid: null,
-      name: "Dr. Karan Shah",
-      spec: "Dermatology",
-      loc: "T. Nagar, Chennai",
-      slots: ["09:00", "09:30", "16:00"]
-    },
-    {
-      id: 3,
-      uid: null,
-      name: "Dr. Anita Rao",
-      spec: "Pediatrics",
-      loc: "Anna Nagar, Chennai",
-      slots: ["10:00", "12:00", "15:30"]
     }
   ],
 
@@ -451,6 +435,49 @@ async function patient() {
     }));
   }
 
+  // LOAD DOCTORS (verified doctors who saved a profile, plus the built-in doctor)
+  async function loadDoctors() {
+
+    const builtIn = seed().doctors;
+
+    try {
+
+      const snapshot = await getDocs(
+        query(collection(db, "doctors"), where("verified", "==", true))
+      );
+
+      const fromFirestore = snapshot.docs.map(d => {
+
+        const x = d.data();
+
+        return {
+          id: x.doctorId ?? d.id,
+          uid: d.id,
+          name: x.name,
+          spec: x.spec || "",
+          loc: x.loc || "",
+          days: x.days,
+          slots: x.slots || []
+        };
+      });
+
+      // the built-in doctor is only used if she has not saved her own profile
+      const extra = builtIn.filter(b =>
+        !fromFirestore.some(f => f.uid === b.uid)
+      );
+
+      S.doctors = [...fromFirestore, ...extra];
+
+    } catch (error) {
+
+      console.error("Could not load doctors:", error);
+
+      S.doctors = builtIn;
+
+      toast("Could not load all doctors. Check the Firestore rules.");
+    }
+  }
+
   const mine = () =>
     S.appts
       .filter(a => a.patientUid === user.uid)
@@ -480,7 +507,7 @@ async function patient() {
 
     const list = S.doctors.filter(d =>
       (sp === "Any" || d.spec === sp) &&
-      d.loc.toLowerCase().includes(lo) &&
+      (d.loc || "").toLowerCase().includes(lo) &&
       (!move || d.id === m?.doctorId)
     );
 
@@ -505,7 +532,8 @@ async function patient() {
                   a.time === t
                 );
 
-                const unavailable = !d.uid || alreadyBooked;
+                const unavailable =
+                  !d.uid || alreadyBooked || !isWorkingDay(d, date);
 
                 return `
                   <button
@@ -522,9 +550,11 @@ async function patient() {
 
             </div>
 
-            ${!d.uid
-              ? "<small>Doctor registration pending</small>"
-              : `<small>Showing ${fmt(date)}</small>`
+            ${!d.slots.length
+              ? "<small>No time slots added yet</small>"
+              : !isWorkingDay(d, date)
+                ? `<small>Not available on ${fmt(date)}</small>`
+                : `<small>Showing ${fmt(date)}</small>`
             }
 
           </article>
@@ -893,6 +923,7 @@ async function patient() {
 
   try {
 
+    await loadDoctors();
     await loadAppointments();
     draw();
 
@@ -904,6 +935,186 @@ async function patient() {
       "Could not load appointments from Firebase. Check your Firestore rules."
     );
   }
+}
+
+// ==========================================
+// DOCTOR PROFILE AND SCHEDULE
+// ==========================================
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SPECIALTIES = ["Cardiology", "Dermatology", "General medicine", "Pediatrics"];
+
+// Adds "Dr." in front of a name if it is not already there
+const withDr = name => /^dr\.?\s/i.test(name) ? name : "Dr. " + name;
+
+// Does this doctor work on the chosen date? (no days saved = every day)
+const isWorkingDay = (d, date) =>
+  !d.days || d.days.includes(new Date(date + "T00:00").getDay());
+
+// 08:00, 08:30 ... 19:30
+function timeOptions() {
+  const times = [];
+
+  for (let h = 8; h <= 19; h++) {
+    for (const m of ["00", "30"]) {
+      times.push(String(h).padStart(2, "0") + ":" + m);
+    }
+  }
+
+  return times;
+}
+
+// Adds the "My profile and availability" section to the doctor page.
+// The details are saved in the "doctors" collection, which patients can search.
+async function setupDoctorProfile(user, profile, doctorId, doctorName) {
+
+  const docRef = doc(db, "doctors", user.uid);
+  const isVerified = profile.verified === true;
+
+  let saved = {};
+
+  try {
+    const snap = await getDoc(docRef);
+
+    if (snap.exists()) {
+      saved = snap.data();
+
+      // keep the public copy of "verified" in step with the real one
+      if (saved.verified !== isVerified) {
+        await setDoc(docRef, { verified: isVerified }, { merge: true });
+      }
+    }
+  } catch (error) {
+    console.error("Could not load doctor profile:", error);
+  }
+
+  // the built-in doctor starts with the details from the seed list
+  const builtIn = seed().doctors.find(d => d.uid === user.uid) || {};
+
+  const spec = saved.spec || builtIn.spec || "";
+  const loc = saved.loc || builtIn.loc || "";
+  const days = saved.days || [1, 2, 3, 4, 5];
+  const slots = saved.slots || builtIn.slots || [];
+
+  const html = `
+    <section id="profile">
+
+      <h2>My profile and availability</h2>
+
+      <form class="panel" id="profileform">
+
+        <p class="muted">
+          ${isVerified
+            ? "Patients can find you using these details."
+            : "Your account is awaiting verification. Patients will see you in search once it is approved."}
+        </p>
+
+        <div class="two">
+
+          <label class="field">
+            Specialty
+            <select id="p-spec" required>
+              <option value="">Choose specialty</option>
+              ${SPECIALTIES.map(s =>
+                `<option ${s === spec ? "selected" : ""}>${s}</option>`
+              ).join("")}
+            </select>
+          </label>
+
+          <label class="field">
+            Clinic location
+            <input id="p-loc" type="text" value="${esc(loc)}"
+              placeholder="e.g. Adyar, Chennai" required>
+          </label>
+
+        </div>
+
+        <p class="field">Working days</p>
+
+        <div class="chips">
+          ${WEEKDAYS.map((name, i) => `
+            <label class="slot">
+              <input type="checkbox" name="p-day" value="${i}"
+                ${days.includes(i) ? "checked" : ""}> ${name}
+            </label>
+          `).join("")}
+        </div>
+
+        <p class="field">Time slots (the same on every working day)</p>
+
+        <div class="chips">
+          ${timeOptions().map(t => `
+            <label class="slot">
+              <input type="checkbox" name="p-slot" value="${t}"
+                ${slots.includes(t) ? "checked" : ""}> ${t}
+            </label>
+          `).join("")}
+        </div>
+
+        <button class="btn" type="submit">Save profile</button>
+
+      </form>
+
+    </section>
+  `;
+
+  // put the section after "My schedule" and add a link in the sidebar
+  const anchor = $("#schedule");
+
+  if (anchor) {
+    anchor.insertAdjacentHTML("afterend", html);
+  } else {
+    $("main").insertAdjacentHTML("afterbegin", html);
+  }
+
+  const firstLink = document.querySelector(".side a");
+
+  if (firstLink) {
+    firstLink.insertAdjacentHTML("afterend", '<a href="#profile">My profile</a>');
+  }
+
+  $("#profileform").addEventListener("submit", async e => {
+
+    e.preventDefault();
+
+    const chosenDays = [...document.querySelectorAll('input[name="p-day"]:checked')]
+      .map(box => Number(box.value));
+
+    const chosenSlots = [...document.querySelectorAll('input[name="p-slot"]:checked')]
+      .map(box => box.value);
+
+    if (!chosenDays.length || !chosenSlots.length) {
+      alert("Choose at least one working day and one time slot.");
+      return;
+    }
+
+    try {
+
+      await setDoc(docRef, {
+        uid: user.uid,
+        doctorId,
+        name: doctorName,
+        spec: $("#p-spec").value,
+        loc: $("#p-loc").value.trim(),
+        days: chosenDays,
+        slots: chosenSlots,
+        verified: isVerified,
+        updatedAt: serverTimestamp()
+      });
+
+      toast("Profile saved.");
+
+    } catch (error) {
+
+      console.error("Profile save error:", error);
+
+      if (error.code === "permission-denied") {
+        alert("Could not save. Check the Firestore rules for the doctors collection.");
+      } else {
+        alert("Could not save your profile. Please try again.");
+      }
+    }
+  });
 }
 
 // ==========================================
@@ -949,6 +1160,19 @@ async function doctor() {
     return;
   }
 
+  // new doctors use their account id as their doctor id
+  const doctorId = profile.doctorId ?? (user.uid === MEERA_UID ? 1 : user.uid);
+  const doctorName = withDr(profile.name || user.displayName || DOC.name);
+
+  // show the logged-in doctor's name at the top
+  const nameInHeader = $("#who") || document.querySelector(".top nav span");
+
+  if (nameInHeader) {
+    nameInHeader.textContent = doctorName;
+  }
+
+  await setupDoctorProfile(user, profile, doctorId, doctorName);
+
   if (profile.verified !== true) {
 
     $("#sched").innerHTML = `
@@ -968,21 +1192,9 @@ async function doctor() {
     return;
   }
 
-  const doctorId = Number(
-    profile.doctorId ??
-    (user.uid === MEERA_UID ? 1 : null)
-  );
-
   console.log("Logged-in UID:", user.uid);
   console.log("Firestore Profile:", profile);
   console.log("Doctor ID:", doctorId);
-
-  if (!Number.isInteger(doctorId) || doctorId <= 0) {
-    alert("Doctor ID is missing or invalid.");
-    return;
-  }
-
-  const doctorName = profile.name || user.displayName || DOC.name;
 
   let doctorAppointments = [];
 
