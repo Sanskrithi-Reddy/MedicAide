@@ -451,7 +451,7 @@ async function patient() {
         const x = d.data();
 
         return {
-          id: x.doctorId ?? d.id,
+          id: x.doctorId,
           uid: d.id,
           name: x.name,
           spec: x.spec || "",
@@ -466,7 +466,8 @@ async function patient() {
         !fromFirestore.some(f => f.uid === b.uid)
       );
 
-      S.doctors = [...fromFirestore, ...extra];
+      // only doctors with a doctor ID (a whole number) can be booked
+      S.doctors = [...fromFirestore, ...extra].filter(d => Number.isInteger(d.id));
 
     } catch (error) {
 
@@ -979,9 +980,9 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
     if (snap.exists()) {
       saved = snap.data();
 
-      // keep the public copy of "verified" in step with the real one
-      if (saved.verified !== isVerified) {
-        await setDoc(docRef, { verified: isVerified }, { merge: true });
+      // keep the public copy of "verified" and "doctorId" in step with the real ones
+      if (saved.verified !== isVerified || (saved.doctorId ?? null) !== doctorId) {
+        await setDoc(docRef, { verified: isVerified, doctorId }, { merge: true });
       }
     }
   } catch (error) {
@@ -1004,9 +1005,11 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
       <form class="panel" id="profileform">
 
         <p class="muted">
-          ${isVerified
-            ? "Patients can find you using these details."
-            : "Your account is awaiting verification. Patients will see you in search once it is approved."}
+          ${!isVerified
+            ? "Your account is awaiting verification. Patients will see you in search once it is approved."
+            : doctorId === null
+              ? "Your account is verified. Patients will see you once the administrator gives you a doctor ID."
+              : "Patients can find you using these details."}
         </p>
 
         <div class="two">
@@ -1160,8 +1163,9 @@ async function doctor() {
     return;
   }
 
-  // new doctors use their account id as their doctor id
-  const doctorId = profile.doctorId ?? (user.uid === MEERA_UID ? 1 : user.uid);
+  // doctor ids are whole numbers that the administrator adds to the users document
+  const savedId = profile.doctorId ?? (user.uid === MEERA_UID ? 1 : null);
+  const doctorId = Number.isInteger(savedId) ? savedId : null;
   const doctorName = withDr(profile.name || user.displayName || DOC.name);
 
   // show the logged-in doctor's name at the top
@@ -1187,6 +1191,21 @@ async function doctor() {
     alert(
       "Your doctor account is not verified yet. You cannot access patient appointments."
     );
+
+    common(() => {});
+    return;
+  }
+
+  if (doctorId === null) {
+
+    $("#sched").innerHTML = `
+      <tr>
+        <td colspan="3" class="empty">
+          Your account is verified, but the administrator has not given you
+          a doctor ID yet. Please contact the administrator.
+        </td>
+      </tr>
+    `;
 
     common(() => {});
     return;
