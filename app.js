@@ -1,12 +1,15 @@
 
 // ==========================================
 // MEDICAIDE - MAIN JAVASCRIPT
-// Firebase Authentication + Firestore
+// Firebase Auth + Firestore (appointments)
+// Express + MongoDB API (prescriptions, records, AI)
 // Cloudinary PDF Upload
 // Patient and Doctor Dashboards
 // ==========================================
 
 import { auth, db } from "./firebase.js";
+import { api } from "./api.js";
+import { mountAI } from "./ai-panel.js";
 
 import {
   createUserWithEmailAndPassword,
@@ -48,7 +51,7 @@ const DOC = {
 const CLOUD_NAME = "p0cmqa1j";
 const UPLOAD_PRESET = "medicaide_reports";
 
-// Built-in doctor (the only one who had registered before doctors could add their own details)
+// Built-in doctors
 const seed = () => ({
   doctors: [
     {
@@ -58,19 +61,28 @@ const seed = () => ({
       spec: "Cardiology",
       loc: "Adyar, Chennai",
       slots: ["10:30", "11:00", "11:30", "14:00"]
+    },
+    {
+      id: 2,
+      uid: null,
+      name: "Dr. Karan Shah",
+      spec: "Dermatology",
+      loc: "T. Nagar, Chennai",
+      slots: ["09:00", "09:30", "16:00"]
+    },
+    {
+      id: 3,
+      uid: null,
+      name: "Dr. Anita Rao",
+      spec: "Pediatrics",
+      loc: "Anna Nagar, Chennai",
+      slots: ["10:00", "12:00", "15:30"]
     }
   ],
 
   appts: [],
 
-  records: [
-    {
-      id: 1,
-      patient: "Asha Rao",
-      name: "Blood test.pdf",
-      date: "28 Oct"
-    }
-  ],
+  records: [],
 
   visits: []
 });
@@ -261,14 +273,20 @@ function login() {
 
         if (isDoctor) {
 
+          const specialty = $("#specialty").value;
           const licence = $("#licence").value.trim();
+          const clinic = $("#clinic").value.trim();
 
-          if (!licence) {
-            throw new Error("Please enter your medical licence number.");
+          if (!licence || !clinic) {
+            throw new Error(
+              "Please enter your medical licence number and clinic location."
+            );
           }
 
           extraDetails = {
+            specialty,
             licence,
+            clinic,
             verified: false
           };
         }
@@ -413,6 +431,7 @@ async function patient() {
   const name = profile.name || me().name;
 
   let move = null;
+  const explained = {}; // AI explanations, keyed by prescription id
 
   $("#who").textContent = "Hi, " + name;
 
@@ -435,48 +454,14 @@ async function patient() {
     }));
   }
 
-  // LOAD DOCTORS (verified doctors who saved a profile, plus the built-in doctor)
-  async function loadDoctors() {
-
-    const builtIn = seed().doctors;
-
-    try {
-
-      const snapshot = await getDocs(
-        query(collection(db, "doctors"), where("verified", "==", true))
-      );
-
-      const fromFirestore = snapshot.docs.map(d => {
-
-        const x = d.data();
-
-        return {
-          id: x.doctorId,
-          uid: d.id,
-          name: x.name,
-          spec: x.spec || "",
-          loc: x.loc || "",
-          days: x.days,
-          slots: x.slots || []
-        };
-      });
-
-      // the built-in doctor is only used if she has not saved her own profile
-      const extra = builtIn.filter(b =>
-        !fromFirestore.some(f => f.uid === b.uid)
-      );
-
-      // only doctors with a doctor ID (a whole number) can be booked
-      S.doctors = [...fromFirestore, ...extra].filter(d => Number.isInteger(d.id));
-
-    } catch (error) {
-
-      console.error("Could not load doctors:", error);
-
-      S.doctors = builtIn;
-
-      toast("Could not load all doctors. Check the Firestore rules.");
-    }
+  // LOAD PRESCRIPTIONS AND RECORDS (MongoDB, through the Express API)
+  async function loadMongoData() {
+    const [visits, records] = await Promise.all([
+      api.get("/visits/mine"),
+      api.get("/records/mine")
+    ]);
+    S.visits = visits;
+    S.records = records;
   }
 
   const mine = () =>
@@ -508,7 +493,7 @@ async function patient() {
 
     const list = S.doctors.filter(d =>
       (sp === "Any" || d.spec === sp) &&
-      (d.loc || "").toLowerCase().includes(lo) &&
+      d.loc.toLowerCase().includes(lo) &&
       (!move || d.id === m?.doctorId)
     );
 
@@ -533,8 +518,7 @@ async function patient() {
                   a.time === t
                 );
 
-                const unavailable =
-                  !d.uid || alreadyBooked || !isWorkingDay(d, date);
+                const unavailable = !d.uid || alreadyBooked;
 
                 return `
                   <button
@@ -551,11 +535,9 @@ async function patient() {
 
             </div>
 
-            ${!d.slots.length
-              ? "<small>No time slots added yet</small>"
-              : !isWorkingDay(d, date)
-                ? `<small>Not available on ${fmt(date)}</small>`
-                : `<small>Showing ${fmt(date)}</small>`
+            ${!d.uid
+              ? "<small>Doctor registration pending</small>"
+              : `<small>Showing ${fmt(date)}</small>`
             }
 
           </article>
@@ -591,9 +573,7 @@ async function patient() {
       || '<tr><td colspan="3" class="empty">No appointments yet. Pick a time above to book.</td></tr>';
 
     // PRESCRIPTIONS
-    const vs = S.visits
-      .filter(v => v.patient === name)
-      .reverse();
+    const vs = [...S.visits].reverse();
 
     $("#visits").innerHTML = vs.map(v => `
 
@@ -628,6 +608,14 @@ async function patient() {
           Test reminder
         </button>
 
+        <button class="btn alt sm" data-explain="${esc(v._id)}">
+          Explain in simple words (AI)
+        </button>
+
+        ${explained[v._id]
+          ? `<div class="ai-out">${esc(explained[v._id])}</div>`
+          : ""}
+
       </article>
 
     `).join("")
@@ -636,7 +624,6 @@ async function patient() {
 
     // MEDICAL RECORDS WITH PDF LINKS
     $("#rec-body").innerHTML = S.records
-      .filter(r => r.patient === name)
       .map(r => `
 
         <tr>
@@ -668,7 +655,24 @@ async function patient() {
     try {
 
       // BOOK OR RESCHEDULE
-      if (D.t) {
+      // AI: EXPLAIN PRESCRIPTION
+      if (D.explain) {
+
+        b.disabled = true;
+        toast("Asking the AI assistant...");
+
+        try {
+          const result = await api.post("/ai/explain", { visitId: D.explain });
+          explained[D.explain] = result.explanation;
+        } catch (aiError) {
+          toast("AI error: " + aiError.message);
+        }
+
+        draw();
+      }
+
+      // BOOK OR RESCHEDULE
+      else if (D.t) {
 
         const selectedDoctor = S.doctors.find(x => x.id == D.d);
         const date = dt.value;
@@ -855,30 +859,15 @@ async function patient() {
           throw new Error("Cloudinary did not return a file URL.");
         }
 
-        const newRecord = {
-
-          id: Date.now(),
-          patient: name,
-          patientUid: user.uid,
-
+        const saved = await api.post("/records", {
           name: f.name,
-
           url: result.secure_url,
-          publicId: result.public_id,
+          publicId: result.public_id
+        });
 
-          date: new Date().toLocaleDateString("en-IN", {
-            day: "numeric",
-            month: "short"
-          })
+        S.records.push(saved);
 
-        };
-
-        S.records.push(newRecord);
-
-        commit();
         draw();
-
-        console.log("Saved medical record:", newRecord);
 
         toast("Report uploaded successfully!");
 
@@ -913,7 +902,7 @@ async function patient() {
     last = n;
 
     S.visits
-      .filter(v => v.patient === name && v.time === n)
+      .filter(v => v.time === n)
       .forEach(v => {
         toast("Time to take " + v.med);
       });
@@ -924,9 +913,20 @@ async function patient() {
 
   try {
 
-    await loadDoctors();
     await loadAppointments();
     draw();
+
+    await loadMongoData();
+    draw();
+
+    mountAI("patient", {
+      onSpecialty: spec => {
+        const sel = $("#spec");
+        sel.value = [...sel.options].some(o => o.value === spec) ? spec : "Any";
+        draw();
+        $("#find").scrollIntoView();
+      }
+    });
 
   } catch (error) {
 
@@ -936,188 +936,6 @@ async function patient() {
       "Could not load appointments from Firebase. Check your Firestore rules."
     );
   }
-}
-
-// ==========================================
-// DOCTOR PROFILE AND SCHEDULE
-// ==========================================
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const SPECIALTIES = ["Cardiology", "Dermatology", "General medicine", "Pediatrics"];
-
-// Adds "Dr." in front of a name if it is not already there
-const withDr = name => /^dr\.?\s/i.test(name) ? name : "Dr. " + name;
-
-// Does this doctor work on the chosen date? (no days saved = every day)
-const isWorkingDay = (d, date) =>
-  !d.days || d.days.includes(new Date(date + "T00:00").getDay());
-
-// 08:00, 08:30 ... 19:30
-function timeOptions() {
-  const times = [];
-
-  for (let h = 8; h <= 19; h++) {
-    for (const m of ["00", "30"]) {
-      times.push(String(h).padStart(2, "0") + ":" + m);
-    }
-  }
-
-  return times;
-}
-
-// Adds the "My profile and availability" section to the doctor page.
-// The details are saved in the "doctors" collection, which patients can search.
-async function setupDoctorProfile(user, profile, doctorId, doctorName) {
-
-  const docRef = doc(db, "doctors", user.uid);
-  const isVerified = profile.verified === true;
-
-  let saved = {};
-
-  try {
-    const snap = await getDoc(docRef);
-
-    if (snap.exists()) {
-      saved = snap.data();
-
-      // keep the public copy of "verified" and "doctorId" in step with the real ones
-      if (saved.verified !== isVerified || (saved.doctorId ?? null) !== doctorId) {
-        await setDoc(docRef, { verified: isVerified, doctorId }, { merge: true });
-      }
-    }
-  } catch (error) {
-    console.error("Could not load doctor profile:", error);
-  }
-
-  // the built-in doctor starts with the details from the seed list
-  const builtIn = seed().doctors.find(d => d.uid === user.uid) || {};
-
-  const spec = saved.spec || builtIn.spec || "";
-  const loc = saved.loc || builtIn.loc || "";
-  const days = saved.days || [1, 2, 3, 4, 5];
-  const slots = saved.slots || builtIn.slots || [];
-
-  const html = `
-    <section id="profile">
-
-      <h2>My profile and availability</h2>
-
-      <form class="panel" id="profileform">
-
-        <p class="muted">
-          ${!isVerified
-            ? "Your account is awaiting verification. Patients will see you in search once it is approved."
-            : doctorId === null
-              ? "Your account is verified. Patients will see you once the administrator gives you a doctor ID."
-              : "Patients can find you using these details."}
-        </p>
-
-        <div class="two">
-
-          <label class="field">
-            Specialty
-            <select id="p-spec" required>
-              <option value="">Choose specialty</option>
-              ${SPECIALTIES.map(s =>
-                `<option ${s === spec ? "selected" : ""}>${s}</option>`
-              ).join("")}
-            </select>
-          </label>
-
-          <label class="field">
-            Clinic location
-            <input id="p-loc" type="text" value="${esc(loc)}"
-              placeholder="e.g. Adyar, Chennai" required>
-          </label>
-
-        </div>
-
-        <p class="field">Working days</p>
-
-        <div class="chips">
-          ${WEEKDAYS.map((name, i) => `
-            <label class="slot">
-              <input type="checkbox" name="p-day" value="${i}"
-                ${days.includes(i) ? "checked" : ""}> ${name}
-            </label>
-          `).join("")}
-        </div>
-
-        <p class="field">Time slots (the same on every working day)</p>
-
-        <div class="chips">
-          ${timeOptions().map(t => `
-            <label class="slot">
-              <input type="checkbox" name="p-slot" value="${t}"
-                ${slots.includes(t) ? "checked" : ""}> ${t}
-            </label>
-          `).join("")}
-        </div>
-
-        <button class="btn" type="submit">Save profile</button>
-
-      </form>
-
-    </section>
-  `;
-
-  // put the section after "My schedule" and add a link in the sidebar
-  const anchor = $("#schedule");
-
-  if (anchor) {
-    anchor.insertAdjacentHTML("afterend", html);
-  } else {
-    $("main").insertAdjacentHTML("afterbegin", html);
-  }
-
-  const firstLink = document.querySelector(".side a");
-
-  if (firstLink) {
-    firstLink.insertAdjacentHTML("afterend", '<a href="#profile">My profile</a>');
-  }
-
-  $("#profileform").addEventListener("submit", async e => {
-
-    e.preventDefault();
-
-    const chosenDays = [...document.querySelectorAll('input[name="p-day"]:checked')]
-      .map(box => Number(box.value));
-
-    const chosenSlots = [...document.querySelectorAll('input[name="p-slot"]:checked')]
-      .map(box => box.value);
-
-    if (!chosenDays.length || !chosenSlots.length) {
-      alert("Choose at least one working day and one time slot.");
-      return;
-    }
-
-    try {
-
-      await setDoc(docRef, {
-        uid: user.uid,
-        doctorId,
-        name: doctorName,
-        spec: $("#p-spec").value,
-        loc: $("#p-loc").value.trim(),
-        days: chosenDays,
-        slots: chosenSlots,
-        verified: isVerified,
-        updatedAt: serverTimestamp()
-      });
-
-      toast("Profile saved.");
-
-    } catch (error) {
-
-      console.error("Profile save error:", error);
-
-      if (error.code === "permission-denied") {
-        alert("Could not save. Check the Firestore rules for the doctors collection.");
-      } else {
-        alert("Could not save your profile. Please try again.");
-      }
-    }
-  });
 }
 
 // ==========================================
@@ -1163,20 +981,6 @@ async function doctor() {
     return;
   }
 
-  // doctor ids are whole numbers that the administrator adds to the users document
-  const savedId = profile.doctorId ?? (user.uid === MEERA_UID ? 1 : null);
-  const doctorId = Number.isInteger(savedId) ? savedId : null;
-  const doctorName = withDr(profile.name || user.displayName || DOC.name);
-
-  // show the logged-in doctor's name at the top
-  const nameInHeader = $("#who") || document.querySelector(".top nav span");
-
-  if (nameInHeader) {
-    nameInHeader.textContent = doctorName;
-  }
-
-  await setupDoctorProfile(user, profile, doctorId, doctorName);
-
   if (profile.verified !== true) {
 
     $("#sched").innerHTML = `
@@ -1196,24 +1000,21 @@ async function doctor() {
     return;
   }
 
-  if (doctorId === null) {
-
-    $("#sched").innerHTML = `
-      <tr>
-        <td colspan="3" class="empty">
-          Your account is verified, but the administrator has not given you
-          a doctor ID yet. Please contact the administrator.
-        </td>
-      </tr>
-    `;
-
-    common(() => {});
-    return;
-  }
+  const doctorId = Number(
+    profile.doctorId ??
+    (user.uid === MEERA_UID ? 1 : null)
+  );
 
   console.log("Logged-in UID:", user.uid);
   console.log("Firestore Profile:", profile);
   console.log("Doctor ID:", doctorId);
+
+  if (!Number.isInteger(doctorId) || doctorId <= 0) {
+    alert("Doctor ID is missing or invalid.");
+    return;
+  }
+
+  const doctorName = profile.name || user.displayName || DOC.name;
 
   let doctorAppointments = [];
 
@@ -1238,17 +1039,34 @@ async function doctor() {
     console.log("Doctor appointments loaded:", doctorAppointments);
   }
 
-  // PATIENT LIST
-  const sel = () => {
+  // PATIENT LIST: [uid, name] pairs taken from this doctor's appointments
+  const sel = () => [
+    ...new Map(
+      doctorAppointments
+        .filter(a => a.patientUid)
+        .map(a => [a.patientUid, a.patientName || "Patient"])
+    )
+  ];
 
-    const patients = new Set(
-      doctorAppointments.map(a => a.patientName)
-    );
+  // PATIENT HISTORY (MongoDB, through the Express API)
+  let history = { visits: [], records: [] };
 
-    S.records.forEach(r => patients.add(r.patient));
+  async function loadHistory() {
 
-    return [...patients].filter(Boolean);
-  };
+    const uid = $("#hp").value;
+
+    if (!uid) {
+      history = { visits: [], records: [] };
+      return;
+    }
+
+    const [visits, records] = await Promise.all([
+      api.get("/visits/patient/" + encodeURIComponent(uid)),
+      api.get("/records/patient/" + encodeURIComponent(uid))
+    ]);
+
+    history = { visits, records };
+  }
 
   function fill(id) {
 
@@ -1257,7 +1075,7 @@ async function doctor() {
     const cur = s.value;
 
     s.innerHTML = sel()
-      .map(p => `<option value="${esc(p)}">${esc(p)}</option>`)
+      .map(([uid, n]) => `<option value="${esc(uid)}">${esc(n)}</option>`)
       .join("");
 
     if (cur) s.value = cur;
@@ -1279,7 +1097,7 @@ async function doctor() {
         <td>
           <button
             class="btn alt sm"
-            data-p="${esc(a.patientName || "")}"
+            data-p="${esc(a.patientUid || "")}"
           >
             Add diagnosis
           </button>
@@ -1294,14 +1112,8 @@ async function doctor() {
     fill("#pt");
     fill("#hp");
 
-    const p = $("#hp").value;
-
-    const vs = S.visits
-      .filter(v => v.patient === p)
-      .reverse();
-
-    const rs = S.records
-      .filter(r => r.patient === p);
+    const vs = [...history.visits].reverse();
+    const rs = history.records;
 
     $("#hist").innerHTML = `
 
@@ -1372,45 +1184,57 @@ async function doctor() {
   });
 
   // CHANGE PATIENT HISTORY
-  $("#hp").addEventListener("change", draw);
+  $("#hp").addEventListener("change", async () => {
 
-  // SUBMIT DIAGNOSIS AND PRESCRIPTION
-  $("#rxform").addEventListener("submit", e => {
+    try {
+      await loadHistory();
+    } catch (error) {
+      toast("Could not load history: " + error.message);
+    }
+
+    draw();
+  });
+
+  // SUBMIT DIAGNOSIS AND PRESCRIPTION (saved in MongoDB)
+  $("#rxform").addEventListener("submit", async e => {
 
     e.preventDefault();
 
-    if (!$("#pt").value) {
+    const ptSelect = $("#pt");
+
+    if (!ptSelect.value) {
       alert("Select a patient first.");
       return;
     }
 
-    S.visits.push({
+    const savedFor = ptSelect.value;
 
-      id: Date.now(),
+    try {
 
-      patient: $("#pt").value,
+      await api.post("/visits", {
+        patientUid: savedFor,
+        patientName: ptSelect.selectedOptions[0].textContent,
+        dx: $("#dx").value,
+        med: $("#med").value,
+        note: $("#note").value,
+        time: $("#mt").value
+      });
 
-      doctor: doctorName,
+      e.target.reset();
 
-      date: iso(new Date()),
+      if ($("#hp").value === savedFor) {
+        await loadHistory();
+      }
 
-      dx: $("#dx").value,
+      draw();
 
-      med: $("#med").value,
+      toast("Saved and sent to the patient.");
 
-      note: $("#note").value,
+    } catch (error) {
 
-      time: $("#mt").value
-
-    });
-
-    commit();
-
-    e.target.reset();
-
-    draw();
-
-    toast("Saved in the local demo data.");
+      console.error(error);
+      toast("Could not save: " + error.message);
+    }
   });
 
   common(draw);
@@ -1419,6 +1243,16 @@ async function doctor() {
 
     await loadDoctorAppointments();
     draw();
+
+    try {
+      await loadHistory();
+      draw();
+    } catch (error) {
+      console.error("History loading error:", error);
+      toast("Could not load patient history: " + error.message);
+    }
+
+    mountAI("doctor", { getPatientUid: () => $("#hp").value });
 
   } catch (error) {
 
