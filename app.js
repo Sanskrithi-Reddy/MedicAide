@@ -7,6 +7,7 @@
 // ==========================================
 
 import { auth, db } from "./firebase.js";
+import { suggestSpecialty, warmUp } from "./symptom-ai.js";
 
 import {
   createUserWithEmailAndPassword,
@@ -390,6 +391,137 @@ function login() {
 // ==========================================
 // 5. PATIENT DASHBOARD
 // ==========================================
+
+// ==========================================
+// AI SYMPTOM HELPER
+// Runs in the browser (see symptom-ai.js). It is free, needs no API key,
+// and the symptoms are not sent to any server.
+// ==========================================
+
+function setupSymptomHelper() {
+
+  const html = `
+    <div class="panel ai-box" id="ai-box">
+
+      <h3>Not sure which doctor to see?</h3>
+
+      <p class="muted">
+        Describe your symptoms and the AI assistant will suggest a specialty.
+      </p>
+
+      <label class="field">
+        Your symptoms
+        <textarea id="ai-symptoms" rows="3" maxlength="500"
+          placeholder="e.g. occasional palpitations and high blood pressure readings in the evening"></textarea>
+      </label>
+
+      <button class="btn" type="button" id="ai-go">Suggest a specialty</button>
+
+      <div id="ai-result" aria-live="polite"></div>
+
+      <p class="muted ai-note">
+        AI suggestions are for guidance only and are not a medical diagnosis.
+        In an emergency, call your local emergency number.
+        Your symptoms are analysed on your own device and are not sent to any server.
+      </p>
+
+    </div>
+  `;
+
+  // put the box under the "Find a doctor" heading
+  const heading = document.querySelector("#find h2");
+
+  if (heading) {
+    heading.insertAdjacentHTML("afterend", html);
+  } else {
+    $("main").insertAdjacentHTML("afterbegin", html);
+  }
+
+  const button = $("#ai-go");
+  const result = $("#ai-result");
+
+  // start downloading the AI model when the patient clicks the text box
+  $("#ai-symptoms").addEventListener("focus", warmUp, { once: true });
+
+  function showSuggestion(data) {
+
+    let out = "";
+
+    if (data.urgent) {
+      out += `
+        <div class="ai-urgent">
+          <strong>These symptoms may be serious.</strong>
+          Please seek urgent medical care or call your local emergency number now.
+        </div>
+      `;
+    }
+
+    out += `
+      <p>Suggested specialty: <span class="tag">${esc(data.specialty)}</span></p>
+      <p class="muted">${esc(data.reason)}</p>
+      <button class="btn alt sm" type="button" id="ai-use">Use this specialty</button>
+    `;
+
+    if (data.method === "keywords") {
+      out += `
+        <p class="muted ai-note">
+          Basic keyword matching was used because the AI model could not load.
+        </p>
+      `;
+    }
+
+    result.innerHTML = out;
+
+    $("#ai-use").addEventListener("click", () => {
+
+      const select = $("#spec");
+
+      // add the option if the dropdown does not have it yet
+      if (![...select.options].some(o => o.value === data.specialty)) {
+        select.add(new Option(data.specialty, data.specialty));
+      }
+
+      select.value = data.specialty;
+      select.dispatchEvent(new Event("input"));
+
+      $("#docs").scrollIntoView({ behavior: "smooth" });
+    });
+  }
+
+  button.addEventListener("click", async () => {
+
+    const text = $("#ai-symptoms").value.trim();
+
+    if (text.length < 5) {
+      result.innerHTML = '<p class="muted">Please describe your symptoms first.</p>';
+      return;
+    }
+
+    button.disabled = true;
+    result.textContent = "";
+
+    try {
+
+      const data = await suggestSpecialty(text, message => {
+        result.textContent = message;
+      });
+
+      showSuggestion(data);
+
+    } catch (error) {
+
+      console.error("AI helper error:", error);
+
+      result.innerHTML =
+        '<p class="ai-error">Could not get a suggestion. ' +
+        "You can still search by specialty below.</p>";
+
+    } finally {
+
+      button.disabled = false;
+    }
+  });
+}
 
 async function patient() {
 
@@ -921,6 +1053,8 @@ async function patient() {
   }, 15000);
 
   common(draw);
+
+  setupSymptomHelper();
 
   try {
 
