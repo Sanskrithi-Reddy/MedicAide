@@ -840,7 +840,7 @@ async function patient() {
         }
 
         else {
-
+          console.log("Booking:", selectedDoctor.uid, selectedDoctor.id, typeof selectedDoctor.id);
           await addDoc(
             collection(db, "appointments"),
             {
