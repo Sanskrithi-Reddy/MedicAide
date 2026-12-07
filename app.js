@@ -599,7 +599,7 @@ async function patient() {
       );
 
       // only doctors with a doctor ID (a whole number) can be booked
-      S.doctors = [...fromFirestore, ...extra].filter(d => Number.isInteger(d.id));
+     S.doctors = fromFirestore.filter(d => Number.isInteger(d.id));
 
     } catch (error) {
 

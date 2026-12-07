@@ -62,7 +62,7 @@ function cell(text) {
 // The next unused doctor ID (highest existing number + 1)
 function nextDoctorId() {
 
-  let highest = 0;
+  let highest = 1;
 
   for (const d of doctors) {
     if (Number.isInteger(d.doctorId) && d.doctorId > highest) {
@@ -202,14 +202,14 @@ function drawDoctors() {
     button.type = "button";
     button.dataset.uid = d.uid;
 
-    if (d.verified === true) {
+    if (d.verified === true && Number.isInteger(d.doctorId)) {
       button.className = "btn alt sm";
       button.dataset.action = "revoke";
       button.textContent = "Remove verification";
     } else {
       button.className = "btn sm";
       button.dataset.action = "verify";
-      button.textContent = "Verify";
+      button.textContent = d.verified === true ? "Assign ID" : "Verify";
     }
 
     actionCell.appendChild(button);
@@ -236,9 +236,12 @@ async function setVerified(doctor, makeVerified) {
   const changes = { verified: makeVerified };
 
   if (makeVerified) {
-    // keep the doctor's ID if they already have one, otherwise use the next free number
-    changes.doctorId = Number.isInteger(doctor.doctorId) ? doctor.doctorId : nextDoctorId();
-  }
+  const isMeera = doctor.uid === "WMrZjK8Ns3ZrMZSiBBBcg5SkP812";
+
+  changes.doctorId = Number.isInteger(doctor.doctorId)
+    ? doctor.doctorId
+    : isMeera ? 1 : nextDoctorId();
+}
 
   // 1. the private account record
   try {
