@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="style.css">
+
+  <title>Admin | MedicAide</title>
+</head>
+
+<body>
+
+  <header class="top">
+    <a class="logo" href="index.html"><b>+</b> MedicAide</a>
+
+    <nav>
+      <span id="who"></span>
+      <a id="logout" href="#" hidden>Log out</a>
+    </nav>
+  </header>
+
+  <!-- Sign in: shown when nobody is logged in -->
+  <form class="auth" id="signin" hidden>
+    <h2>Admin sign in</h2>
+
+    <label class="field">
+      Email
+      <input type="email" id="email" autocomplete="email" required>
+    </label>
+
+    <label class="field">
+      Password
+      <input type="password" id="password" autocomplete="current-password" required>
+    </label>
+
+    <p class="ai-error" id="signin-error"></p>
+
+    <button class="btn" type="submit">Sign in</button>
+  </form>
+
+  <!-- Shown when the logged-in person is not an administrator -->
+  <p class="muted" id="message" style="text-align: center; margin-top: 48px;" hidden></p>
+
+  <!-- The verification list -->
+  <main id="dashboard" style="margin: 0 auto;" hidden>
+
+    <h2>Doctor verification</h2>
+    <p class="muted" id="summary"></p>
+
+    <div class="panel">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Licence number</th>
+            <th>Status</th>
+            <th>Doctor ID</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="doctor-rows"></tbody>
+      </table>
+    </div>
+
+    <p class="muted" style="margin-top: 16px;">
+      Verifying a doctor gives them a doctor ID, lets patients book them, and
+      shows them in patient search once they have saved their profile.
+    </p>
+
+  </main>
+
+  <script type="module" src="admin.js"></script>
+
+</body>
+</html>
