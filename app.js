@@ -1,4 +1,3 @@
-
 // ==========================================
 // MEDICAIDE - MAIN JAVASCRIPT
 // Login and data come from the Java backend (see api.js)
@@ -241,20 +240,15 @@ function login() {
           throw new Error("Please enter your full name.");
         }
 
-        let extraDetails = {};
+        let licence;
 
         if (isDoctor) {
 
-          const licence = $("#licence").value.trim();
+          licence = $("#licence").value.trim();
 
           if (!licence) {
             throw new Error("Please enter your medical licence number.");
           }
-
-          extraDetails = {
-            licence,
-            verified: false
-          };
         }
 
         const result = await api("/auth/register", {
@@ -264,7 +258,7 @@ function login() {
             email,
             password,
             role: isDoctor ? "doctor" : "patient",
-            licence: extraDetails.licence
+            licence
           }
         });
 
@@ -313,26 +307,7 @@ function login() {
     } catch (error) {
 
       console.error("Login error:", error);
-
-      let message = error.message;
-
-      if (error.code === "auth/email-already-in-use") {
-        message = "This email is already registered. Please log in.";
-      }
-
-      else if (error.code === "auth/invalid-email") {
-        message = "Please enter a valid email address.";
-      }
-
-      else if (error.code === "auth/weak-password") {
-        message = "Password must contain at least 6 characters.";
-      }
-
-      else if (error.code === "auth/invalid-credential") {
-        message = "Incorrect email or password.";
-      }
-
-      alert(message);
+      alert(error.message || "Authentication failed. Please try again.");
 
     } finally {
 
@@ -346,12 +321,6 @@ function login() {
 
 // ==========================================
 // 5. PATIENT DASHBOARD
-// ==========================================
-
-// ==========================================
-// AI SYMPTOM HELPER
-// Runs in the browser (see symptom-ai.js). It is free, needs no API key,
-// and the symptoms are not sent to any server.
 // ==========================================
 
 function setupSymptomHelper() {
@@ -384,7 +353,6 @@ function setupSymptomHelper() {
     </div>
   `;
 
-  // put the box under the "Find a doctor" heading
   const heading = document.querySelector("#find h2");
 
   if (heading) {
@@ -396,7 +364,6 @@ function setupSymptomHelper() {
   const button = $("#ai-go");
   const result = $("#ai-result");
 
-  // start downloading the AI model when the patient clicks the text box
   $("#ai-symptoms").addEventListener("focus", warmUp, { once: true });
 
   function showSuggestion(data) {
@@ -432,7 +399,6 @@ function setupSymptomHelper() {
 
       const select = $("#spec");
 
-      // add the option if the dropdown does not have it yet
       if (![...select.options].some(o => o.value === data.specialty)) {
         select.add(new Option(data.specialty, data.specialty));
       }
@@ -505,12 +471,10 @@ async function patient() {
   const dt = $("#date");
   dt.value = dt.min = tomorrow();
 
-  // LOAD APPOINTMENTS
   async function loadAppointments() {
     S.appts = await api("/appointments");
   }
 
-  // LOAD DOCTORS (verified doctors who have saved a profile)
   async function loadDoctors() {
 
     try {
@@ -532,7 +496,14 @@ async function patient() {
       .filter(a => a.patientUid === user.uid)
       .sort(byTime);
 
-  // DISPLAY PATIENT DASHBOARD
+  const isSlotBooked = (doctor, date, time, ignoreApptId = null) =>
+    S.appts.some(a =>
+      a.id !== ignoreApptId &&
+      a.date === date &&
+      a.time === time &&
+      (a.doctorUid === doctor.uid || (doctor.id != null && a.doctorId === doctor.id))
+    );
+
   function draw() {
 
     if (move && !S.appts.some(a => a.id === move)) {
@@ -557,7 +528,7 @@ async function patient() {
     const list = S.doctors.filter(d =>
       (sp === "Any" || d.spec === sp) &&
       (d.loc || "").toLowerCase().includes(lo) &&
-      (!move || d.id === m?.doctorId)
+      (!move || d.uid === m?.doctorUid || d.id === m?.doctorId)
     );
 
     $("#docs").innerHTML = list.length
@@ -573,25 +544,19 @@ async function patient() {
 
             <div class="slots">
 
-              ${d.slots.map(t => {
+              ${(d.slots || []).map(t => {
 
-                const alreadyBooked = S.appts.some(a =>
-                  a.doctorId === d.id &&
-                  a.date === date &&
-                  a.time === t
-                );
-
-                const unavailable =
-                  !d.uid || alreadyBooked || !isWorkingDay(d, date);
+                const alreadyBooked = isSlotBooked(d, date, t, move);
+                const unavailable = !d.uid || alreadyBooked || !isWorkingDay(d, date);
 
                 return `
                   <button
                     class="slot"
-                    data-d="${d.id}"
-                    data-t="${t}"
+                    data-d="${esc(d.uid || d.id)}"
+                    data-t="${esc(t)}"
                     ${unavailable ? "disabled" : ""}
                   >
-                    ${t}
+                    ${esc(t)}
                   </button>
                 `;
 
@@ -599,7 +564,7 @@ async function patient() {
 
             </div>
 
-            ${!d.slots.length
+            ${!(d.slots || []).length
               ? "<small>No time slots added yet</small>"
               : !isWorkingDay(d, date)
                 ? `<small>Not available on ${fmt(date)}</small>`
@@ -612,7 +577,6 @@ async function patient() {
 
       : '<p class="empty">No doctors match. Try another specialty or location.</p>';
 
-    // PATIENT APPOINTMENTS
     $("#appt-body").innerHTML = mine().map(a => `
       <tr>
 
@@ -622,11 +586,11 @@ async function patient() {
 
         <td class="row-actions">
 
-          <button class="btn alt sm" data-move="${a.id}">
+          <button class="btn alt sm" data-move="${esc(a.id)}">
             Reschedule
           </button>
 
-          <button class="btn alt sm" data-cancel="${a.id}">
+          <button class="btn alt sm" data-cancel="${esc(a.id)}">
             Cancel
           </button>
 
@@ -638,7 +602,6 @@ async function patient() {
 
       || '<tr><td colspan="3" class="empty">No appointments yet. Pick a time above to book.</td></tr>';
 
-    // PRESCRIPTIONS
     const vs = S.visits
       .filter(v => v.patient === name)
       .reverse();
@@ -682,7 +645,6 @@ async function patient() {
 
       || '<p class="empty">Your diagnosis and prescription will show here after a visit.</p>';
 
-    // MEDICAL RECORDS WITH PDF LINKS
     $("#rec-body").innerHTML = S.records
       .filter(r => r.patient === name)
       .map(r => `
@@ -704,7 +666,6 @@ async function patient() {
       || '<tr><td colspan="2" class="empty">No documents yet.</td></tr>';
   }
 
-  // PATIENT BUTTON ACTIONS
   document.addEventListener("click", async e => {
 
     const b = e.target.closest("button");
@@ -715,10 +676,9 @@ async function patient() {
 
     try {
 
-      // BOOK OR RESCHEDULE
       if (D.t) {
 
-        const selectedDoctor = S.doctors.find(x => x.id == D.d);
+        const selectedDoctor = S.doctors.find(x => String(x.uid ?? x.id) === String(D.d));
         const date = dt.value;
 
         if (!selectedDoctor) return;
@@ -728,14 +688,7 @@ async function patient() {
           return;
         }
 
-        const alreadyBooked = S.appts.some(a =>
-          a.doctorId === selectedDoctor.id &&
-          a.date === date &&
-          a.time === D.t &&
-          a.id !== move
-        );
-
-        if (alreadyBooked) {
+        if (isSlotBooked(selectedDoctor, date, D.t, move)) {
           alert("This time slot is already booked.");
           return;
         }
@@ -766,7 +719,6 @@ async function patient() {
         draw();
       }
 
-      // RESCHEDULE
       else if (D.move) {
 
         move = D.move;
@@ -775,7 +727,6 @@ async function patient() {
         $("#find").scrollIntoView();
       }
 
-      // CANCEL APPOINTMENT
       else if (D.cancel) {
 
         if (!confirm("Cancel this appointment?")) return;
@@ -788,14 +739,12 @@ async function patient() {
         toast("Appointment cancelled successfully!");
       }
 
-      // KEEP ORIGINAL
       else if ("stop" in D) {
 
         move = null;
         draw();
       }
 
-      // TEST MEDICINE REMINDER
       else if (D.test) {
 
         toast("Time to take " + D.test);
@@ -804,14 +753,11 @@ async function patient() {
     } catch (error) {
 
       console.error("Appointment error:", error);
-
-      // the server's message, for example "This time slot is already booked."
       alert(error.message);
     }
 
   });
 
-  // SEARCH FILTERS
   ["spec", "loc", "date"].forEach(i => {
     $("#" + i).addEventListener("input", draw);
   });
@@ -861,8 +807,6 @@ async function patient() {
 
         const result = await response.json();
 
-        console.log("Cloudinary response:", result);
-
         if (!response.ok) {
           throw new Error(
             result.error?.message || "Cloudinary upload failed."
@@ -896,14 +840,11 @@ async function patient() {
         commit();
         draw();
 
-        console.log("Saved medical record:", newRecord);
-
         toast("Report uploaded successfully!");
 
       } catch (error) {
 
         console.error("Cloudinary upload error:", error);
-
         toast("Upload failed: " + error.message);
 
       } finally {
@@ -965,14 +906,11 @@ async function patient() {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const SPECIALTIES = ["Cardiology", "Dermatology", "General medicine", "Pediatrics"];
 
-// Adds "Dr." in front of a name if it is not already there
 const withDr = name => /^dr\.?\s/i.test(name) ? name : "Dr. " + name;
 
-// Does this doctor work on the chosen date? (no days saved = every day)
 const isWorkingDay = (d, date) =>
   !d.days || d.days.includes(new Date(date + "T00:00").getDay());
 
-// 08:00, 08:30 ... 19:30
 function timeOptions() {
   const times = [];
 
@@ -985,21 +923,14 @@ function timeOptions() {
   return times;
 }
 
-// Adds the "My profile and availability" section to the doctor page.
-// The details are saved in the "doctors" collection, which patients can search.
-async function setupDoctorProfile(user, profile, doctorId, doctorName) {
+async function setupDoctorProfile(user, profile, doctorId, doctorName, onSaved = () => {}) {
 
   const isVerified = profile.verified === true;
 
-  const saved = profile;
-
-  // the built-in doctor starts with the details from the seed list
-  const builtIn = {};
-
-  const spec = saved.spec || builtIn.spec || "";
-  const loc = saved.loc || builtIn.loc || "";
-  const days = saved.days || [1, 2, 3, 4, 5];
-  const slots = saved.slots || builtIn.slots || [];
+  const spec = profile.spec || "";
+  const loc = profile.loc || "";
+  const days = profile.days || [1, 2, 3, 4, 5];
+  const slots = profile.slots || [];
 
   const html = `
     <section id="profile">
@@ -1065,7 +996,6 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
     </section>
   `;
 
-  // put the section after "My schedule" and add a link in the sidebar
   const anchor = $("#schedule");
 
   if (anchor) {
@@ -1107,12 +1037,12 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
         }
       });
 
+      onSaved();
       toast("Profile saved.");
 
     } catch (error) {
 
       console.error("Profile save error:", error);
-
       alert(error.message || "Could not save your profile. Please try again.");
     }
   });
@@ -1139,71 +1069,24 @@ async function doctor() {
     return;
   }
 
-  // doctor ids are whole numbers that the administrator adds to the users document
   const savedId = profile.doctorId ?? null;
   const doctorId = Number.isInteger(savedId) ? savedId : null;
   const doctorName = withDr(profile.name || user.displayName || DOC.name);
 
-  // show the logged-in doctor's name at the top
   const nameInHeader = $("#who") || document.querySelector(".top nav span");
 
   if (nameInHeader) {
     nameInHeader.textContent = doctorName;
   }
 
-  await setupDoctorProfile(user, profile, doctorId, doctorName);
-
-  if (profile.verified !== true) {
-
-    $("#sched").innerHTML = `
-      <tr>
-        <td colspan="3" class="empty">
-          Your doctor account is awaiting verification.
-          Please contact the administrator.
-        </td>
-      </tr>
-    `;
-
-    alert(
-      "Your doctor account is not verified yet. You cannot access patient appointments."
-    );
-
-    common(() => {});
-    return;
-  }
-
-  if (doctorId === null) {
-
-    $("#sched").innerHTML = `
-      <tr>
-        <td colspan="3" class="empty">
-          Your account is verified, but the administrator has not given you
-          a doctor ID yet. Please contact the administrator.
-        </td>
-      </tr>
-    `;
-
-    common(() => {});
-    return;
-  }
-
-  console.log("Logged-in UID:", user.uid);
-  console.log("Profile:", profile);
-  console.log("Doctor ID:", doctorId);
-
   let doctorAppointments = [];
 
-  // LOAD DOCTOR APPOINTMENTS
   async function loadDoctorAppointments() {
 
     doctorAppointments = await api("/appointments");
-
     doctorAppointments.sort(byTime);
-
-    console.log("Doctor appointments loaded:", doctorAppointments);
   }
 
-  // PATIENT LIST
   const sel = () => {
 
     const patients = new Set(
@@ -1228,7 +1111,6 @@ async function doctor() {
     if (cur) s.value = cur;
   }
 
-  // DISPLAY DOCTOR DASHBOARD
   function draw() {
 
     const rows = doctorAppointments;
@@ -1321,7 +1203,42 @@ async function doctor() {
     `;
   }
 
-  // SELECT PATIENT FROM SCHEDULE
+  await setupDoctorProfile(user, profile, doctorId, doctorName, draw);
+
+  if (profile.verified !== true) {
+
+    $("#sched").innerHTML = `
+      <tr>
+        <td colspan="3" class="empty">
+          Your doctor account is awaiting verification.
+          Please contact the administrator.
+        </td>
+      </tr>
+    `;
+
+    alert(
+      "Your doctor account is not verified yet. You cannot access patient appointments."
+    );
+
+    common(() => {});
+    return;
+  }
+
+  if (doctorId === null) {
+
+    $("#sched").innerHTML = `
+      <tr>
+        <td colspan="3" class="empty">
+          Your account is verified, but the administrator has not given you
+          a doctor ID yet. Please contact the administrator.
+        </td>
+      </tr>
+    `;
+
+    common(() => {});
+    return;
+  }
+
   document.addEventListener("click", e => {
 
     const b = e.target.closest("[data-p]");
@@ -1336,10 +1253,8 @@ async function doctor() {
     }
   });
 
-  // CHANGE PATIENT HISTORY
   $("#hp").addEventListener("change", draw);
 
-  // SUBMIT DIAGNOSIS AND PRESCRIPTION
   $("#rxform").addEventListener("submit", e => {
 
     e.preventDefault();
