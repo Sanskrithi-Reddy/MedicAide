@@ -1,15 +1,12 @@
 // admin.js
 // Admin page: an administrator can verify doctors and give them a doctor ID.
-// Only accounts listed in the "admins" collection (added by hand in the
-// Firebase console) can use it. The Firestore rules check this too.
+// Only accounts with the "admin" role can use it. The Java backend checks this too.
 
-import { auth, db } from "./firebase.js";
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import { collection, query, where, getDocs, getDoc, doc, updateDoc } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { api, getToken, setToken, clearToken } from "./api.js";
 
 const $ = selector => document.querySelector(selector);
 
-let doctors = [];   // every doctor account, loaded from Firestore
+let doctors = [];   // every doctor account, loaded from the server
 
 
 // ---------------------------------------------------------
@@ -59,20 +56,6 @@ function cell(text) {
   return td;
 }
 
-// The next unused doctor ID (highest existing number + 1)
-function nextDoctorId() {
-
-  let highest = 1;
-
-  for (const d of doctors) {
-    if (Number.isInteger(d.doctorId) && d.doctorId > highest) {
-      highest = d.doctorId;
-    }
-  }
-
-  return highest + 1;
-}
-
 
 // ---------------------------------------------------------
 // LOGIN
@@ -84,24 +67,42 @@ $("#signin").addEventListener("submit", async event => {
   $("#signin-error").textContent = "";
 
   try {
-    await signInWithEmailAndPassword(auth, $("#email").value.trim(), $("#password").value);
+
+    const result = await api("/auth/login", {
+      method: "POST",
+      body: { email: $("#email").value.trim(), password: $("#password").value }
+    });
+
+    setToken(result.token);
+    await start();
+
   } catch (error) {
-    console.error("Admin sign in error:", error);
-    $("#signin-error").textContent = "Could not sign in. Check your email and password.";
+    $("#signin-error").textContent = error.message;
   }
 });
 
 $("#logout").addEventListener("click", async event => {
   event.preventDefault();
-  await signOut(auth);
+  clearToken();
+  await start();
 });
 
-// Runs when someone logs in or out
-onAuthStateChanged(auth, async user => {
+// Decides what to show: sign in form, "administrators only", or the doctor list
+async function start() {
 
-  if (!user) {
+  if (!getToken()) {
     $("#who").textContent = "";
     $("#logout").hidden = true;
+    show("signin");
+    return;
+  }
+
+  let user;
+
+  try {
+    user = await api("/me");
+  } catch (error) {
+    clearToken();
     show("signin");
     return;
   }
@@ -109,25 +110,14 @@ onAuthStateChanged(auth, async user => {
   $("#who").textContent = user.email;
   $("#logout").hidden = false;
 
-  // Is this person an administrator? (a document in "admins" with their user ID)
-  let isAdmin = false;
-
-  try {
-    const snap = await getDoc(doc(db, "admins", user.uid));
-    isAdmin = snap.exists();
-  } catch (error) {
-    console.error("Could not check admin status:", error);
-  }
-
-  if (!isAdmin) {
+  if (user.role !== "admin") {
     showMessage("This page is only for administrators.");
     return;
   }
 
   show("dashboard");
   await loadDoctors();
-});
-
+}
 
 // ---------------------------------------------------------
 // DOCTOR LIST
@@ -137,18 +127,13 @@ async function loadDoctors() {
 
   try {
 
-    const snapshot = await getDocs(
-      query(collection(db, "users"), where("role", "==", "doctor"))
-    );
-
-    doctors = snapshot.docs.map(d => ({ ...d.data(), uid: d.id }));
-
+    doctors = await api("/admin/doctors");
     drawDoctors();
 
   } catch (error) {
 
     console.error("Could not load doctors:", error);
-    showMessage("Could not load the doctors. Check the Firestore rules.");
+    showMessage("Could not load the doctors. " + error.message);
   }
 }
 
@@ -202,14 +187,14 @@ function drawDoctors() {
     button.type = "button";
     button.dataset.uid = d.uid;
 
-    if (d.verified === true && Number.isInteger(d.doctorId)) {
+    if (d.verified === true) {
       button.className = "btn alt sm";
       button.dataset.action = "revoke";
       button.textContent = "Remove verification";
     } else {
       button.className = "btn sm";
       button.dataset.action = "verify";
-      button.textContent = d.verified === true ? "Assign ID" : "Verify";
+      button.textContent = "Verify";
     }
 
     actionCell.appendChild(button);
@@ -233,45 +218,25 @@ function drawDoctors() {
 async function setVerified(doctor, makeVerified) {
 
   const name = doctor.name || "This doctor";
-  const changes = { verified: makeVerified };
 
-  if (makeVerified) {
-  const isMeera = doctor.uid === "WMrZjK8Ns3ZrMZSiBBBcg5SkP812";
-
-  changes.doctorId = Number.isInteger(doctor.doctorId)
-    ? doctor.doctorId
-    : isMeera ? 1 : nextDoctorId();
-}
-
-  // 1. the private account record
-  try {
-    await updateDoc(doc(db, "users", doctor.uid), changes);
-  } catch (error) {
-    console.error("Could not update the doctor:", error);
-    showToast("Could not update " + name + ". Check the Firestore rules.");
-    return;
-  }
-
-  // 2. the public profile that patients search (only if the doctor has saved one)
   try {
 
-    const publicRef = doc(db, "doctors", doctor.uid);
-    const snap = await getDoc(publicRef);
+    // the server gives the doctor the next free doctor ID when verifying
+    const updated = await api("/admin/doctors/" + doctor.uid + "/verification", {
+      method: "PUT",
+      body: { verified: makeVerified }
+    });
 
-    if (snap.exists()) {
-      await updateDoc(publicRef, changes);
+    if (makeVerified) {
+      showToast(name + " is verified (doctor ID " + updated.doctorId + ").");
+    } else {
+      showToast(name + " is no longer verified.");
     }
 
   } catch (error) {
-    console.error("Could not update the public profile:", error);
-    showToast("Saved, but the public profile was not updated. The doctor can open their dashboard to sync it.");
-    return;
-  }
 
-  if (makeVerified) {
-    showToast(name + " is verified (doctor ID " + changes.doctorId + ").");
-  } else {
-    showToast(name + " is no longer verified.");
+    console.error("Could not update the doctor:", error);
+    showToast("Could not update " + name + ". " + error.message);
   }
 }
 
@@ -307,3 +272,6 @@ $("#doctor-rows").addEventListener("click", async event => {
   await setVerified(doctor, action === "verify");
   await loadDoctors();
 });
+
+// show the right screen when the page opens
+start();

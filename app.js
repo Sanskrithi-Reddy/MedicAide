@@ -1,35 +1,13 @@
 
 // ==========================================
 // MEDICAIDE - MAIN JAVASCRIPT
-// Firebase Authentication + Firestore
+// Login and data come from the Java backend (see api.js)
 // Cloudinary PDF Upload
 // Patient and Doctor Dashboards
 // ==========================================
 
-import { auth, db } from "./firebase.js";
+import { api, getToken, setToken, clearToken } from "./api.js";
 import { suggestSpecialty, warmUp } from "./symptom-ai.js";
-
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  updateProfile,
-  signOut,
-  onAuthStateChanged
-} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-
-import {
-  doc,
-  setDoc,
-  getDoc,
-  serverTimestamp,
-  collection,
-  addDoc,
-  getDocs,
-  query,
-  where,
-  updateDoc,
-  deleteDoc
-} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
 // ==========================================
 // 1. COMMON DATA
@@ -175,14 +153,19 @@ const toast = message => {
   }, 4000);
 };
 
-// Wait for Firebase login session
-function waitForUser() {
-  return new Promise(resolve => {
-    const unsubscribe = onAuthStateChanged(auth, user => {
-      unsubscribe();
-      resolve(user);
-    });
-  });
+// Ask the server who is logged in (returns null if nobody is)
+async function waitForUser() {
+
+  if (!getToken()) {
+    return null;
+  }
+
+  try {
+    return await api("/me");
+  } catch (error) {
+    clearToken();
+    return null;
+  }
 }
 
 // ==========================================
@@ -197,7 +180,7 @@ const common = draw => {
   if (logoutButton) {
     logoutButton.onclick = async () => {
       try {
-        await signOut(auth);
+        clearToken();
         localStorage.removeItem(U);
         location.href = "login.html";
       } catch (error) {
@@ -274,34 +257,23 @@ function login() {
           };
         }
 
-        const result = await createUserWithEmailAndPassword(
-          auth,
-          email,
-          password
-        );
-
-        await updateProfile(result.user, {
-          displayName: name
+        const result = await api("/auth/register", {
+          method: "POST",
+          body: {
+            name,
+            email,
+            password,
+            role: isDoctor ? "doctor" : "patient",
+            licence: extraDetails.licence
+          }
         });
 
-        await setDoc(doc(db, "users", result.user.uid), {
-
-          uid: result.user.uid,
-          name,
-          email,
-
-          role: isDoctor ? "doctor" : "patient",
-
-          ...extraDetails,
-
-          createdAt: serverTimestamp()
-
-        });
+        setToken(result.token);
 
         put(U, {
           uid: result.user.uid,
           name,
-          role: isDoctor ? "doctor" : "patient"
+          role: result.user.role
         });
 
         alert("Registration successful!");
@@ -314,31 +286,17 @@ function login() {
       // LOGIN
       else {
 
-        const result = await signInWithEmailAndPassword(
-          auth,
-          email,
-          password
-        );
+        const result = await api("/auth/login", {
+          method: "POST",
+          body: { email, password }
+        });
 
-        const userDoc = await getDoc(
-          doc(db, "users", result.user.uid)
-        );
+        setToken(result.token);
 
-        if (!userDoc.exists()) {
-          throw new Error("User profile not found in Firestore.");
-        }
-
-        const userData = userDoc.data();
-
-        if (
-          userData.role !== "patient" &&
-          userData.role !== "doctor"
-        ) {
-          throw new Error("Invalid user role.");
-        }
+        const userData = result.user;
 
         put(U, {
-          uid: result.user.uid,
+          uid: userData.uid,
           name: userData.name,
           role: userData.role
         });
@@ -347,12 +305,14 @@ function login() {
 
         location.href = userData.role === "doctor"
           ? "doctor.html"
-          : "patient.html";
+          : userData.role === "admin"
+            ? "admin.html"
+            : "patient.html";
       }
 
     } catch (error) {
 
-      console.error("Firebase error:", error);
+      console.error("Login error:", error);
 
       let message = error.message;
 
@@ -370,10 +330,6 @@ function login() {
 
       else if (error.code === "auth/invalid-credential") {
         message = "Incorrect email or password.";
-      }
-
-      else if (error.code === "permission-denied") {
-        message = "Firestore permission denied. Check your Firebase rules.";
       }
 
       alert(message);
@@ -532,16 +488,14 @@ async function patient() {
     return;
   }
 
-  const profileSnap = await getDoc(doc(db, "users", user.uid));
+  const profile = user;
 
-  if (!profileSnap.exists() || profileSnap.data().role !== "patient") {
+  if (profile.role !== "patient") {
     alert("Patient account required.");
-    await signOut(auth);
+    clearToken();
     location.href = "login.html";
     return;
   }
-
-  const profile = profileSnap.data();
   const name = profile.name || me().name;
 
   let move = null;
@@ -553,61 +507,23 @@ async function patient() {
 
   // LOAD APPOINTMENTS
   async function loadAppointments() {
-
-    const q = query(
-      collection(db, "appointments"),
-      where("patientUid", "==", user.uid)
-    );
-
-    const snapshot = await getDocs(q);
-
-    S.appts = snapshot.docs.map(d => ({
-      id: d.id,
-      ...d.data()
-    }));
+    S.appts = await api("/appointments");
   }
 
-  // LOAD DOCTORS (verified doctors who saved a profile, plus the built-in doctor)
+  // LOAD DOCTORS (verified doctors who have saved a profile)
   async function loadDoctors() {
-
-    const builtIn = seed().doctors;
 
     try {
 
-      const snapshot = await getDocs(
-        query(collection(db, "doctors"), where("verified", "==", true))
-      );
-
-      const fromFirestore = snapshot.docs.map(d => {
-
-        const x = d.data();
-
-        return {
-          id: x.doctorId,
-          uid: d.id,
-          name: x.name,
-          spec: x.spec || "",
-          loc: x.loc || "",
-          days: x.days,
-          slots: x.slots || []
-        };
-      });
-
-      // the built-in doctor is only used if she has not saved her own profile
-      const extra = builtIn.filter(b =>
-        !fromFirestore.some(f => f.uid === b.uid)
-      );
-
-      // only doctors with a doctor ID (a whole number) can be booked
-     S.doctors = fromFirestore.filter(d => Number.isInteger(d.id));
+      S.doctors = await api("/doctors");
 
     } catch (error) {
 
       console.error("Could not load doctors:", error);
 
-      S.doctors = builtIn;
+      S.doctors = [];
 
-      toast("Could not load all doctors. Check the Firestore rules.");
+      toast("Could not load doctors. " + error.message);
     }
   }
 
@@ -808,7 +724,7 @@ async function patient() {
         if (!selectedDoctor) return;
 
         if (!selectedDoctor.uid) {
-          alert("This doctor's Firebase account is not connected yet.");
+          alert("This doctor is not available for booking yet.");
           return;
         }
 
@@ -826,13 +742,10 @@ async function patient() {
 
         if (move) {
 
-          await updateDoc(
-            doc(db, "appointments", move),
-            {
-              date,
-              time: D.t
-            }
-          );
+          await api("/appointments/" + move, {
+            method: "PATCH",
+            body: { date, time: D.t }
+          });
 
           move = null;
 
@@ -840,29 +753,11 @@ async function patient() {
         }
 
         else {
-          console.log("Booking:", selectedDoctor.uid, selectedDoctor.id, typeof selectedDoctor.id);
-          await addDoc(
-            collection(db, "appointments"),
-            {
 
-              patientUid: user.uid,
-              patientName: name,
-
-              doctorUid: selectedDoctor.uid,
-              doctorId: selectedDoctor.id,
-
-              doctor: selectedDoctor.name,
-              doctorName: selectedDoctor.name,
-
-              date,
-              time: D.t,
-
-              status: "booked",
-
-              createdAt: serverTimestamp()
-
-            }
-          );
+          await api("/appointments", {
+            method: "POST",
+            body: { doctorUid: selectedDoctor.uid, date, time: D.t }
+          });
 
           toast("Appointment booked successfully!");
         }
@@ -885,9 +780,7 @@ async function patient() {
 
         if (!confirm("Cancel this appointment?")) return;
 
-        await deleteDoc(
-          doc(db, "appointments", D.cancel)
-        );
+        await api("/appointments/" + D.cancel, { method: "DELETE" });
 
         await loadAppointments();
         draw();
@@ -912,15 +805,8 @@ async function patient() {
 
       console.error("Appointment error:", error);
 
-      if (error.code === "permission-denied") {
-        alert(
-          "Booking was rejected. Check Firebase doctor approval and rules."
-        );
-      } else {
-        alert(
-          "Unable to update appointment. Please check your internet connection and Firebase rules."
-        );
-      }
+      // the server's message, for example "This time slot is already booked."
+      alert(error.message);
     }
 
   });
@@ -1067,7 +953,7 @@ async function patient() {
     console.error("Appointment loading error:", error);
 
     alert(
-      "Could not load appointments from Firebase. Check your Firestore rules."
+      "Could not load appointments. " + error.message
     );
   }
 }
@@ -1103,28 +989,12 @@ function timeOptions() {
 // The details are saved in the "doctors" collection, which patients can search.
 async function setupDoctorProfile(user, profile, doctorId, doctorName) {
 
-  const docRef = doc(db, "doctors", user.uid);
   const isVerified = profile.verified === true;
 
-  let saved = {};
-
-  try {
-    const snap = await getDoc(docRef);
-
-    if (snap.exists()) {
-      saved = snap.data();
-
-      // keep the public copy of "verified" and "doctorId" in step with the real ones
-      if (saved.verified !== isVerified || (saved.doctorId ?? null) !== doctorId) {
-        await setDoc(docRef, { verified: isVerified, doctorId }, { merge: true });
-      }
-    }
-  } catch (error) {
-    console.error("Could not load doctor profile:", error);
-  }
+  const saved = profile;
 
   // the built-in doctor starts with the details from the seed list
-  const builtIn = seed().doctors.find(d => d.uid === user.uid) || {};
+  const builtIn = {};
 
   const spec = saved.spec || builtIn.spec || "";
   const loc = saved.loc || builtIn.loc || "";
@@ -1227,16 +1097,14 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
 
     try {
 
-      await setDoc(docRef, {
-        uid: user.uid,
-        doctorId,
-        name: doctorName,
-        spec: $("#p-spec").value,
-        loc: $("#p-loc").value.trim(),
-        days: chosenDays,
-        slots: chosenSlots,
-        verified: isVerified,
-        updatedAt: serverTimestamp()
+      await api("/doctors/me", {
+        method: "PUT",
+        body: {
+          spec: $("#p-spec").value,
+          loc: $("#p-loc").value.trim(),
+          days: chosenDays,
+          slots: chosenSlots
+        }
       });
 
       toast("Profile saved.");
@@ -1245,11 +1113,7 @@ async function setupDoctorProfile(user, profile, doctorId, doctorName) {
 
       console.error("Profile save error:", error);
 
-      if (error.code === "permission-denied") {
-        alert("Could not save. Check the Firestore rules for the doctors collection.");
-      } else {
-        alert("Could not save your profile. Please try again.");
-      }
+      alert(error.message || "Could not save your profile. Please try again.");
     }
   });
 }
@@ -1267,29 +1131,7 @@ async function doctor() {
     return;
   }
 
-  let profileSnap;
-
-  try {
-
-    profileSnap = await getDoc(
-      doc(db, "users", user.uid)
-    );
-
-  } catch (error) {
-
-    console.error(error);
-    alert("Unable to load doctor profile.");
-    return;
-  }
-
-  if (!profileSnap.exists()) {
-    alert("Doctor profile not found.");
-    await signOut(auth);
-    location.href = "login.html";
-    return;
-  }
-
-  const profile = profileSnap.data();
+  const profile = user;
 
   if (profile.role !== "doctor") {
     alert("This dashboard is only for doctor accounts.");
@@ -1298,7 +1140,7 @@ async function doctor() {
   }
 
   // doctor ids are whole numbers that the administrator adds to the users document
-  const savedId = profile.doctorId ?? (user.uid === MEERA_UID ? 1 : null);
+  const savedId = profile.doctorId ?? null;
   const doctorId = Number.isInteger(savedId) ? savedId : null;
   const doctorName = withDr(profile.name || user.displayName || DOC.name);
 
@@ -1346,7 +1188,7 @@ async function doctor() {
   }
 
   console.log("Logged-in UID:", user.uid);
-  console.log("Firestore Profile:", profile);
+  console.log("Profile:", profile);
   console.log("Doctor ID:", doctorId);
 
   let doctorAppointments = [];
@@ -1354,18 +1196,7 @@ async function doctor() {
   // LOAD DOCTOR APPOINTMENTS
   async function loadDoctorAppointments() {
 
-    const q = query(
-      collection(db, "appointments"),
-      where("doctorUid", "==", user.uid),
-      where("doctorId", "==", doctorId)
-    );
-
-    const snapshot = await getDocs(q);
-
-    doctorAppointments = snapshot.docs.map(d => ({
-      id: d.id,
-      ...d.data()
-    }));
+    doctorAppointments = await api("/appointments");
 
     doctorAppointments.sort(byTime);
 
@@ -1559,7 +1390,7 @@ async function doctor() {
     console.error("Doctor appointment loading error:", error);
 
     alert(
-      "Could not load doctor appointments. Check Firestore rules and appointment data."
+      "Could not load doctor appointments. " + error.message
     );
   }
 }
