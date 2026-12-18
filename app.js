@@ -458,6 +458,7 @@ async function patient() {
   // LOAD APPOINTMENTS
   async function loadAppointments() {
     S.appts = await api("/appointments");
+    S.visits = await api("/visits");   // diagnoses and prescriptions
   }
 
   // LOAD DOCTORS (verified doctors who have saved a profile)
@@ -1142,27 +1143,31 @@ async function doctor() {
   console.log("Doctor ID:", doctorId);
 
   let doctorAppointments = [];
+  let doctorVisits = [];
 
   // LOAD DOCTOR APPOINTMENTS
   async function loadDoctorAppointments() {
 
     doctorAppointments = await api("/appointments");
+    doctorVisits = await api("/visits");
 
     doctorAppointments.sort(byTime);
 
     console.log("Doctor appointments loaded:", doctorAppointments);
   }
 
-  // PATIENT LIST
+  // PATIENT LIST (patients who have booked with this doctor)
   const sel = () => {
 
-    const patients = new Set(
-      doctorAppointments.map(a => a.patientName)
-    );
+    const patients = new Map();
 
-    S.records.forEach(r => patients.add(r.patient));
+    doctorAppointments.forEach(a => {
+      if (a.patientUid) {
+        patients.set(a.patientUid, a.patientName || "Patient");
+      }
+    });
 
-    return [...patients].filter(Boolean);
+    return [...patients].map(([id, name]) => ({ id, name }));
   };
 
   function fill(id) {
@@ -1172,7 +1177,7 @@ async function doctor() {
     const cur = s.value;
 
     s.innerHTML = sel()
-      .map(p => `<option value="${esc(p)}">${esc(p)}</option>`)
+      .map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
       .join("");
 
     if (cur) s.value = cur;
@@ -1194,7 +1199,7 @@ async function doctor() {
         <td>
           <button
             class="btn alt sm"
-            data-p="${esc(a.patientName || "")}"
+            data-p="${esc(a.patientUid || "")}"
           >
             Add diagnosis
           </button>
@@ -1211,12 +1216,14 @@ async function doctor() {
 
     const p = $("#hp").value;
 
-    const vs = S.visits
-      .filter(v => v.patient === p)
+    const chosen = sel().find(x => x.id === p);
+
+    const vs = doctorVisits
+      .filter(v => v.patientUid === p)
       .reverse();
 
     const rs = S.records
-      .filter(r => r.patient === p);
+      .filter(r => chosen && r.patient === chosen.name);
 
     $("#hist").innerHTML = `
 
@@ -1289,8 +1296,8 @@ async function doctor() {
   // CHANGE PATIENT HISTORY
   $("#hp").addEventListener("change", draw);
 
-  // SUBMIT DIAGNOSIS AND PRESCRIPTION
-  $("#rxform").addEventListener("submit", e => {
+  // SUBMIT DIAGNOSIS AND PRESCRIPTION (saved on the server, so the patient sees it)
+  $("#rxform").addEventListener("submit", async e => {
 
     e.preventDefault();
 
@@ -1299,33 +1306,31 @@ async function doctor() {
       return;
     }
 
-    S.visits.push({
+    try {
 
-      id: Date.now(),
+      await api("/visits", {
+        method: "POST",
+        body: {
+          patientUid: $("#pt").value,
+          dx: $("#dx").value,
+          med: $("#med").value,
+          note: $("#note").value,
+          time: $("#mt").value
+        }
+      });
 
-      patient: $("#pt").value,
+      e.target.reset();
 
-      doctor: doctorName,
+      await loadDoctorAppointments();
+      draw();
 
-      date: iso(new Date()),
+      toast("Sent to the patient.");
 
-      dx: $("#dx").value,
+    } catch (error) {
 
-      med: $("#med").value,
-
-      note: $("#note").value,
-
-      time: $("#mt").value
-
-    });
-
-    commit();
-
-    e.target.reset();
-
-    draw();
-
-    toast("Saved in the local demo data.");
+      console.error("Prescription error:", error);
+      alert(error.message);
+    }
   });
 
   common(draw);
