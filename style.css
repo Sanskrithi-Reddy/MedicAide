@@ -613,3 +613,41 @@ th {
     background-color: #0E7C86;
     color: white;
 }
+
+
+/* ---------- AI symptom helper ---------- */
+
+.ai-box {
+    margin-bottom: 24px;
+}
+
+.ai-box h3 {
+    margin-bottom: 4px;
+}
+
+.ai-box textarea {
+    resize: vertical;
+}
+
+#ai-result {
+    margin-top: 16px;
+}
+
+.ai-note {
+    margin-top: 16px;
+    font-size: 13px;
+}
+
+/* red box for possible emergencies */
+.ai-urgent {
+    margin-bottom: 12px;
+    padding: 11px 16px;
+    background-color: #FDECEA;
+    border: 1px solid #E8A39B;
+    border-radius: 8px;
+    color: #8A1F11;
+}
+
+.ai-error {
+    color: #8A1F11;
+}

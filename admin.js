@@ -13,6 +13,7 @@ let doctors = [];   // every doctor account, loaded from the server
 // SMALL HELPERS
 // ---------------------------------------------------------
 
+// Shows a small message at the bottom right for a few seconds
 let toastTimer = null;
 
 function showToast(message) {
@@ -35,6 +36,7 @@ function showToast(message) {
   }, 4000);
 }
 
+// Shows one of: "signin", "dashboard", "message" and hides the others
 function show(sectionId) {
   for (const id of ["signin", "dashboard", "message"]) {
     $("#" + id).hidden = (id !== sectionId);
@@ -46,6 +48,8 @@ function showMessage(text) {
   show("message");
 }
 
+// Makes a table cell. textContent is used on purpose, so names typed by
+// users can never run as HTML.
 function cell(text) {
   const td = document.createElement("td");
   td.textContent = text;
@@ -83,6 +87,7 @@ $("#logout").addEventListener("click", async event => {
   await start();
 });
 
+// Decides what to show: sign in form, "administrators only", or the doctor list
 async function start() {
 
   if (!getToken()) {
@@ -134,6 +139,7 @@ async function loadDoctors() {
 
 function drawDoctors() {
 
+  // waiting doctors first, then verified ones, each group A to Z
   const rows = [...doctors].sort((a, b) => {
 
     const aDone = a.verified === true ? 1 : 0;
@@ -168,12 +174,14 @@ function drawDoctors() {
 
     const tr = document.createElement("tr");
 
+    // status label
     const statusCell = document.createElement("td");
     const tag = document.createElement("span");
     tag.className = d.verified === true ? "tag" : "tag warn";
     tag.textContent = d.verified === true ? "Verified" : "Waiting";
     statusCell.appendChild(tag);
 
+    // verify / revoke button
     const actionCell = document.createElement("td");
     const button = document.createElement("button");
     button.type = "button";
@@ -213,6 +221,7 @@ async function setVerified(doctor, makeVerified) {
 
   try {
 
+    // the server gives the doctor the next free doctor ID when verifying
     const updated = await api("/admin/doctors/" + doctor.uid + "/verification", {
       method: "PUT",
       body: { verified: makeVerified }
@@ -231,19 +240,16 @@ async function setVerified(doctor, makeVerified) {
   }
 }
 
+// clicks on the Verify / Remove verification buttons
 $("#doctor-rows").addEventListener("click", async event => {
 
-  const button = event.target.closest("button");
+  const button = event.target.closest("button[data-action]");
 
   if (!button) {
-    return;
+    return;   // the click was not on a button
   }
 
   const action = button.dataset.action;
-
-  if (!action) {
-    return;
-  }
 
   const doctor = doctors.find(d => d.uid === button.dataset.uid);
 
@@ -268,4 +274,5 @@ $("#doctor-rows").addEventListener("click", async event => {
   await loadDoctors();
 });
 
+// show the right screen when the page opens
 start();

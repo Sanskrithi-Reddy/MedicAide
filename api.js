@@ -1,8 +1,13 @@
 // api.js
 // Talks to the Java backend. Every page uses api() instead of calling Firebase.
 
-// Change this to your deployed backend address when you publish the site
-export const API_URL = "http://localhost:8080/api";
+// On your own computer the backend runs on port 8080.
+// For the published site, put your deployed backend address here (ending in /api).
+const PRODUCTION_API_URL = "https://YOUR-BACKEND-ADDRESS/api";
+
+export const API_URL = ["localhost", "127.0.0.1"].includes(location.hostname)
+  ? "http://localhost:8080/api"
+  : PRODUCTION_API_URL;
 
 const TOKEN_KEY = "medicaide_token";
 
