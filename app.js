@@ -617,16 +617,16 @@ async function patient() {
               <small>${esc(v.note || "")}</small>
             </span>
 
-            <span class="tag warn">
+            ${v.time ? `<span class="tag warn">
               Daily at ${esc(v.time)}
-            </span>
+            </span>` : ""}
 
           </li>
         </ul>
 
-        <button class="btn alt sm" data-test="${esc(v.med)}">
+        ${v.time ? `<button class="btn alt sm" data-test="${esc(v.med)}">
           Test reminder
-        </button>
+        </button>` : ""}
 
       </article>
 

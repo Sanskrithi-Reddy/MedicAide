@@ -763,8 +763,12 @@ public class Backend {
         if (note.length() > 500) {
             throw new ApiError(400, "Instructions can be up to 500 characters.");
         }
-        if (time == null || !time.matches("\\d{2}:\\d{2}")) {
-            throw new ApiError(400, "Please choose a reminder time.");
+        // the reminder time is optional
+        if (time == null) {
+            time = "";
+        }
+        if (!time.isEmpty() && !time.matches("\\d{2}:\\d{2}")) {
+            throw new ApiError(400, "Please choose a valid reminder time.");
         }
 
         Map<String, Object> v = new LinkedHashMap<>();
