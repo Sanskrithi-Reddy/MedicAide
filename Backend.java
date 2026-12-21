@@ -96,7 +96,7 @@ public class Backend {
             data = new LinkedHashMap<>();
         }
 
-        for (String table : new String[]{"users", "appointments", "visits"}) {
+        for (String table : new String[]{"users", "appointments", "visits", "records"}) {
             if (!(data.get(table) instanceof List)) {
                 data.put(table, new ArrayList<Object>());
             }
@@ -400,6 +400,10 @@ public class Backend {
                     listVisits(ex, me);
                 } else if (path.equals("/visits") && method.equals("POST")) {
                     addVisit(ex, me);
+                } else if (path.equals("/records") && method.equals("GET")) {
+                    listRecords(ex, me);
+                } else if (path.equals("/records") && method.equals("POST")) {
+                    addRecord(ex, me);
                 } else if (path.equals("/admin/doctors") && method.equals("GET")) {
                     adminListDoctors(ex, me);
                 } else if (path.matches("/admin/doctors/[^/]+/verification") && method.equals("PUT")) {
@@ -780,6 +784,67 @@ public class Backend {
         save();
 
         send(ex, 201, v);
+    }
+
+    // ---------------------------------------------------------
+    // MEDICAL RECORDS (PDF links uploaded by patients)
+    // ---------------------------------------------------------
+
+    // A patient sees their own. A verified doctor sees those of patients who booked with them.
+    static void listRecords(HttpExchange ex, Map<String, Object> me) throws IOException {
+
+        List<Object> list = new ArrayList<>();
+
+        for (Map<String, Object> r : table("records")) {
+            boolean mine = isRole(me, "patient") && r.get("patientUid").equals(me.get("uid"));
+            if (!mine && isRole(me, "doctor") && isVerified(me)) {
+                for (Map<String, Object> a : table("appointments")) {
+                    if (a.get("doctorUid").equals(me.get("uid")) && a.get("patientUid").equals(r.get("patientUid"))) {
+                        mine = true;
+                        break;
+                    }
+                }
+            }
+            if (mine) {
+                list.add(r);
+            }
+        }
+
+        send(ex, 200, list);
+    }
+
+    static void addRecord(HttpExchange ex, Map<String, Object> me) throws IOException {
+
+        if (!isRole(me, "patient")) {
+            throw new ApiError(403, "Only patients can upload records.");
+        }
+
+        Map<String, Object> body = readBody(ex);
+        String name = str(body, "name") == null ? "" : str(body, "name").trim();
+        String url = str(body, "url") == null ? "" : str(body, "url").trim();
+
+        if (name.isEmpty() || name.length() > 200) {
+            throw new ApiError(400, "Invalid file name.");
+        }
+        // only links to our Cloudinary account are accepted
+        if (!url.startsWith("https://res.cloudinary.com/") || url.length() > 500) {
+            throw new ApiError(400, "Invalid file link.");
+        }
+
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("id", java.util.UUID.randomUUID().toString());
+        r.put("patientUid", me.get("uid"));
+        r.put("patient", me.get("name"));
+        r.put("name", name);
+        r.put("url", url);
+        r.put("publicId", str(body, "publicId"));
+        r.put("date", LocalDate.now().toString());
+        r.put("createdAt", java.time.Instant.now().toString());
+
+        table("records").add(r);
+        save();
+
+        send(ex, 201, r);
     }
 
     // ---------------------------------------------------------

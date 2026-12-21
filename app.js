@@ -459,6 +459,7 @@ async function patient() {
   async function loadAppointments() {
     S.appts = await api("/appointments");
     S.visits = await api("/visits");   // diagnoses and prescriptions
+    S.records = await api("/records"); // uploaded PDFs (stored on the server)
   }
 
   // LOAD DOCTORS (verified doctors who have saved a profile)
@@ -591,7 +592,7 @@ async function patient() {
 
     // PRESCRIPTIONS
     const vs = S.visits
-      .filter(v => v.patient === name)
+      .filter(v => v.patientUid === user.uid)
       .reverse();
 
     $("#visits").innerHTML = vs.map(v => `
@@ -635,7 +636,7 @@ async function patient() {
 
     // MEDICAL RECORDS WITH PDF LINKS
     $("#rec-body").innerHTML = S.records
-      .filter(r => r.patient === name)
+      .filter(r => r.patientUid === user.uid)
       .map(r => `
 
         <tr>
@@ -647,7 +648,7 @@ async function patient() {
             }
           </td>
 
-          <td>${esc(r.date)}</td>
+          <td>${fmt(r.date)}</td>
         </tr>
 
       `).join("")
@@ -824,30 +825,14 @@ async function patient() {
           throw new Error("Cloudinary did not return a file URL.");
         }
 
-        const newRecord = {
+        // save the link on the server so the patient's doctors can see it too
+        await api("/records", {
+          method: "POST",
+          body: { name: f.name, url: result.secure_url, publicId: result.public_id }
+        });
 
-          id: Date.now(),
-          patient: name,
-          patientUid: user.uid,
-
-          name: f.name,
-
-          url: result.secure_url,
-          publicId: result.public_id,
-
-          date: new Date().toLocaleDateString("en-IN", {
-            day: "numeric",
-            month: "short"
-          })
-
-        };
-
-        S.records.push(newRecord);
-
-        commit();
+        await loadAppointments();
         draw();
-
-        console.log("Saved medical record:", newRecord);
 
         toast("Report uploaded successfully!");
 
@@ -882,7 +867,7 @@ async function patient() {
     last = n;
 
     S.visits
-      .filter(v => v.patient === name && v.time === n)
+      .filter(v => v.patientUid === user.uid && v.time === n)
       .forEach(v => {
         toast("Time to take " + v.med);
       });
@@ -1150,6 +1135,7 @@ async function doctor() {
 
     doctorAppointments = await api("/appointments");
     doctorVisits = await api("/visits");
+    S.records = await api("/records");
 
     doctorAppointments.sort(byTime);
 
@@ -1223,7 +1209,7 @@ async function doctor() {
       .reverse();
 
     const rs = S.records
-      .filter(r => chosen && r.patient === chosen.name);
+      .filter(r => r.patientUid === p);
 
     $("#hist").innerHTML = `
 
@@ -1255,7 +1241,7 @@ async function doctor() {
             rs.map(r => `
 
               <tr>
-                <td>${esc(r.date)}</td>
+                <td>${fmt(r.date)}</td>
 
                 <td>
                   ${
